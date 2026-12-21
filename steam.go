@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -175,7 +176,21 @@ type friend struct {
 	name  string
 	state int32 // EPersonaState: 0 offline, 1 online, 2 busy, 3 away, 4 snooze ...
 	inApp bool  // currently running SteamKopru (app 480)
+
+	// from rich presence, only for friends running SteamKopru
+	sharing   bool   // shares a game
+	game      string // what they share ("Minecraft Java")
+	roomOpen  bool   // has a voice room open
+	roomCount int
 }
+
+// rich presence keys SteamKopru publishes
+const (
+	rpShare = "sk_share" // "1" while the user shares a game
+	rpGame  = "sk_game"  // what is shared
+	rpRoom  = "sk_room"  // "1" while the user has a voice room open
+	rpCount = "sk_count" // people in the voice room
+)
 
 // allFriends lists every Steam friend; those running SteamKopru first, then
 // online ones, then offline (invisible friends also appear offline).
@@ -194,16 +209,28 @@ func allFriends() []friend {
 			gameID := *(*uint64)(unsafe.Pointer(&gi[0]))
 			f.inApp = gameID&0xFFFFFF == appID
 		}
+		if f.inApp {
+			if friendRichPresence(id, rpShare) == "1" {
+				f.sharing = true
+				f.game = friendRichPresence(id, rpGame)
+			}
+			if friendRichPresence(id, rpRoom) == "1" {
+				f.roomOpen = true
+				f.roomCount, _ = strconv.Atoi(friendRichPresence(id, rpCount))
+			}
+		}
 		out = append(out, f)
 	}
 	rank := func(f friend) int {
 		switch {
-		case f.inApp:
+		case f.roomOpen || f.sharing:
 			return 0
-		case f.state != 0:
+		case f.inApp:
 			return 1
+		case f.state != 0:
+			return 2
 		}
-		return 2
+		return 3
 	}
 	sort.SliceStable(out, func(a, b int) bool {
 		ra, rb := rank(out[a]), rank(out[b])
@@ -327,6 +354,74 @@ func popName(id uint32) string {
 		}
 	}
 	return string(s)
+}
+
+// ---------- voice (ISteamUser) ----------
+
+// EVoiceResult (steam_api_common.h)
+const (
+	voiceOK             = 0
+	voiceNotInitialized = 1
+	voiceNotRecording   = 2
+	voiceNoData         = 3
+	voiceBufferTooSmall = 4
+	voiceDataCorrupted  = 5
+	voiceRestricted     = 6
+)
+
+func startVoiceRecording() { call("SteamAPI_ISteamUser_StartVoiceRecording", ifUser) }
+func stopVoiceRecording()  { call("SteamAPI_ISteamUser_StopVoiceRecording", ifUser) }
+
+// availableVoice returns the EVoiceResult and the compressed bytes waiting.
+func availableVoice() (int32, uint32) {
+	var n uint32
+	r := int32(call("SteamAPI_ISteamUser_GetAvailableVoice", ifUser, uintptr(unsafe.Pointer(&n)), 0, 0))
+	return r, n
+}
+
+// getVoice reads compressed voice into buf (the deprecated uncompressed
+// parameters stay 0, as the docs ask).
+func getVoice(buf []byte) (int32, []byte) {
+	var n uint32
+	r := int32(call("SteamAPI_ISteamUser_GetVoice", ifUser, 1, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)),
+		uintptr(unsafe.Pointer(&n)), 0, 0, 0, 0, 0))
+	if n > uint32(len(buf)) {
+		n = 0
+	}
+	return r, buf[:n]
+}
+
+// decompressVoice decodes GetVoice data into mono 16-bit PCM at rate Hz.
+// On voiceBufferTooSmall, need holds the required size in bytes.
+func decompressVoice(in, out []byte, rate uint32) (r int32, written uint32) {
+	if len(in) == 0 || len(out) == 0 {
+		return voiceNoData, 0
+	}
+	r = int32(call("SteamAPI_ISteamUser_DecompressVoice", ifUser, uintptr(unsafe.Pointer(&in[0])), uintptr(len(in)),
+		uintptr(unsafe.Pointer(&out[0])), uintptr(len(out)), uintptr(unsafe.Pointer(&written)), uintptr(rate)))
+	return r, written
+}
+
+func voiceOptimalRate() uint32 {
+	return uint32(call("SteamAPI_ISteamUser_GetVoiceOptimalSampleRate", ifUser))
+}
+
+// ---------- rich presence (ISteamFriends) ----------
+
+func cbytes(s string) []byte { return append([]byte(s), 0) }
+
+// setRichPresence shares key=value with friends running the same app (480);
+// an empty value removes the key.
+func setRichPresence(key, value string) {
+	k, v := cbytes(key), cbytes(value)
+	call("SteamAPI_ISteamFriends_SetRichPresence", ifFriends, uintptr(unsafe.Pointer(&k[0])), uintptr(unsafe.Pointer(&v[0])))
+}
+
+func clearRichPresence() { call("SteamAPI_ISteamFriends_ClearRichPresence", ifFriends) }
+
+func friendRichPresence(id uint64, key string) string {
+	k := cbytes(key)
+	return cstr(call("SteamAPI_ISteamFriends_GetFriendRichPresence", ifFriends, uintptr(id), uintptr(unsafe.Pointer(&k[0]))))
 }
 
 func timeBeginPeriod1() {

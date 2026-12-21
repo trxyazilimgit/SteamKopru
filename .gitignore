@@ -1,6 +1,9 @@
 # build outputs
 *.exe
 *.exe~
+*.exe.old
+*.exe.new
+*.exe.sha256
 *.zip
 build.log
 
@@ -13,3 +16,6 @@ steam_api64.dll
 .idea/
 Thumbs.db
 desktop.ini
+
+# release packages
+release/

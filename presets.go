@@ -13,25 +13,35 @@ type presetRow struct {
 }
 
 type preset struct {
-	Name string
-	Rows []presetRow
-	Note string
+	Name     string
+	Rows     []presetRow
+	Note     string
+	NoDetect bool // too common a port to guess the game from
 }
 
 var presets = []preset{
-	{"Minecraft Java", []presetRow{{"25565", protoTCP}}, "Dünyayı LAN'a açınca sohbette yazan portu gir — her açışta değişir. Sunucu kullanıyorsan 25565 kalsın."},
-	{"Minecraft Bedrock", []presetRow{{"19132", protoUDP}}, ""},
-	{"Terraria", []presetRow{{"7777", protoTCP}}, ""},
-	{"Valheim", []presetRow{{"2456-2458", protoUDP}}, ""},
-	{"Factorio", []presetRow{{"34197", protoUDP}}, ""},
-	{"Stardew Valley", []presetRow{{"24642", protoUDP}}, ""},
-	{"Project Zomboid", []presetRow{{"16261-16262", protoUDP}}, ""},
-	{"Palworld", []presetRow{{"8211", protoUDP}}, ""},
-	{"Don't Starve Together", []presetRow{{"10999", protoUDP}}, ""},
-	{"Satisfactory", []presetRow{{"7777", protoBoth}, {"8888", protoTCP}}, ""},
-	{"7 Days to Die", []presetRow{{"26900", protoTCP}, {"26900-26902", protoUDP}}, ""},
-	{"Rust", []presetRow{{"28015", protoUDP}}, ""},
-	{"Web sunucusu (8080)", []presetRow{{"8080", protoTCP}}, ""},
+	{Name: "Minecraft Java", Rows: []presetRow{{"25565", protoTCP}}, Note: "Dünyayı LAN'a açtıysan port her seferinde değişir. SteamKöprü çalışan dünyayı kendisi bulur; bulamazsa sohbette yazan portu gir."},
+	{Name: "Minecraft Bedrock", Rows: []presetRow{{"19132", protoUDP}}},
+	{Name: "Terraria", Rows: []presetRow{{"7777", protoTCP}}},
+	{Name: "Valheim", Rows: []presetRow{{"2456-2458", protoUDP}}},
+	{Name: "Factorio", Rows: []presetRow{{"34197", protoUDP}}},
+	{Name: "Stardew Valley", Rows: []presetRow{{"24642", protoUDP}}},
+	{Name: "Project Zomboid", Rows: []presetRow{{"16261-16262", protoUDP}}},
+	{Name: "Palworld", Rows: []presetRow{{"8211", protoUDP}}},
+	{Name: "Don't Starve Together", Rows: []presetRow{{"10999", protoUDP}}},
+	{Name: "Satisfactory", Rows: []presetRow{{"7777", protoBoth}, {"8888", protoTCP}}},
+	{Name: "7 Days to Die", Rows: []presetRow{{"26900", protoTCP}, {"26900-26902", protoUDP}}},
+	{Name: "Rust", Rows: []presetRow{{"28015", protoUDP}}},
+	{Name: "Web sunucusu (8080)", Rows: []presetRow{{"8080", protoTCP}}, NoDetect: true},
+}
+
+func findPreset(name string) (preset, bool) {
+	for _, p := range presets {
+		if p.Name == name {
+			return p, true
+		}
+	}
+	return preset{}, false
 }
 
 const maxPortsPerRow = 100

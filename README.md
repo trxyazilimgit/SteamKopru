@@ -6,12 +6,16 @@ SteamKöprü, bilgisayarındaki bir portu (ör. Minecraft sunucusu, Valheim dün
 
 ## Özellikler
 
-- **TCP, UDP ve TCP+UDP** port paylaşımı, port aralıkları (`2456-2458`) ve birden fazla port
-- **Hazır oyun listesi:** Minecraft (Java / Bedrock), Terraria, Valheim, Factorio, Stardew Valley, Project Zomboid, Palworld, Don't Starve Together, Satisfactory, 7 Days to Die, Rust ve diğerleri
-- **Steam arkadaş listesi:** SteamKöprü'yü açmış arkadaşlar yeşil görünür; istersen SteamID ile de bağlanabilirsin
-- **Erişim kontrolü:** sadece arkadaşlar, her bağlantıda onay, kalıcı izin listesi, engelleme
-- **Canlı bağlantı paneli:** ping, bağlantı yolu (doğrudan / röle), alınan ve gönderilen veri, bağlantıyı kesme
-- **Sistem tepsisi** ve **masaüstü bildirimleri**
+- **Her SteamKöprü bir sunucudur:** arkadaşın senin SteamID'ne bağlanınca paylaştığın oyunun portlarını kendiliğinden alır. Sesli sohbet odası da aynı sunucunun bir parçasıdır: sen açarsın ya da kapatırsın; açıksa bağlı olanlar katılabilir, değilse "sesli sohbet odası açık değil" yazar.
+- **Sunucum:** oyununu seçip paylaşırsın (çalışan oyunları kendisi bulur, Minecraft Java'nın LAN'a açılan dünyası dahil), sesli odanı açarsın. Bağlı kişiler listede görünür: ping, bağlantı türü (doğrudan P2P ya da Steam rölesi ve hangi şehir), tek tıkla **Arkadaş ekle**, **At**, ses seviyesi ve engelleme.
+- **Arkadaşa bağlan:** SteamKöprü'sü açık arkadaşlar **Bağlan** düğmesiyle listelenir. Bağlanınca oyunda yazacağın adres, sunucudakiler ve sesli odanın durumu görünür.
+- **Sesli sohbet:** odada yazılı sohbet de var. Ses algılama ya da bas-konuş (fare yan tuşları dahil), mikrofonu ve sesi kapatma, konuşanın yanında yanan gösterge, kişi başına ses seviyesi (hatırlanır).
+- **Ses ayarları:** mikrofon (Steam'in mikrofonu ya da istediğin Windows mikrofonu) ve hoparlör seçimi, mikrofon/hoparlör seviyesi, ses algılama eşiği, seviye göstergeli mikrofon testi (kendi sesini duyarsın).
+- **Doğrudan davet:** arkadaşının SteamKöprü'sü açıksa davet doğrudan ekranına düşer, **Katıl**'a basması yeter. Kapalıysa davet bağlantısı (`steamkopru://oyun/<SteamID>`, `steamkopru://oda/<SteamID>`) Steam sohbetinden gönderilir.
+- **Arkadaş listesi:** dar, tek satırlık, **☰** düğmesiyle gizlenip gösterilebilir. Yeşil nokta SteamKöprü'nün açık olduğunu, simgeler oyun paylaşımını ve açık sesli odayı gösterir. **Arkadaş ekle** doğrudan Steam'i açar.
+- **TCP, UDP ve TCP+UDP**, port aralıkları (`2456-2458`) ve birden fazla port
+- **Erişim kontrolü:** sadece arkadaşlar, her bağlantıda onay, kalıcı izin listesi, sunucudan atma, engelleme
+- **Bağlantı paneli**, **otomatik güncelleme** (GitHub), **sistem tepsisi** ve **masaüstü bildirimleri**
 
 ## Gereksinimler
 
@@ -20,17 +24,20 @@ SteamKöprü, bilgisayarındaki bir portu (ör. Minecraft sunucusu, Valheim dün
 
 ## Kullanım
 
-### Paylaşan taraf
+### Oyun paylaşmak
 
-1. SteamKöprü'yü aç ve **Paylaşan benim** sekmesine gir.
-2. Paylaşmak istediğin portları ekle ya da **Hazır oyun ekle...** listesinden oyununu seç.
-3. **Paylaşımı başlat**'a bas.
+1. Oyununda dünyayı / sunucuyu başlat (ör. Minecraft'ta "LAN'a aç").
+2. **Sunucum** sekmesinde oyun listenin en üstünde "bulundu" olarak çıkar. Çıkmazsa listeden seç ya da portu yaz.
+3. **Paylaşımı başlat**'a bas. İstersen **Arkadaş davet et** ile davet gönder.
 
-### Bağlanan taraf
+### Arkadaşına bağlanmak
 
-1. **Arkadaşa bağlan** sekmesinde arkadaşını seç (listede yoksa SteamID'sini yapıştır).
-2. **Bağlan**'a bas. Arkadaşının onayı gerekebilir.
-3. Oyunda, ekranda yazan adrese bağlan (ör. `localhost:25565`).
+1. **Arkadaşa bağlan** sekmesinde arkadaşının yanındaki **Bağlan**'a bas (ya da soldaki listede adına tıklayıp **Sunucusuna bağlan**'ı seç, veya davet bağlantısını yapıştır).
+2. Oyunda ekranda yazan adrese bağlan (ör. `localhost:25565`). Arkadaşın paylaşımı sonradan başlatırsa adres kendiliğinden çıkar.
+
+### Sesli sohbet
+
+Kendi odanı **Sunucum** ya da **Sesli sohbet** sekmesinden açarsın. Bağlı olduğun arkadaşının odası açıksa **Katıl** düğmesi çıkar. Odaya girince ses kendiliğinden açılır. Mikrofon, hoparlör, test ve bas-konuş **Ayarlar > Ses**'te.
 
 ## Kaynaktan derleme
 
@@ -47,10 +54,22 @@ sh build.sh
 
 Simgeyi değiştirdiysen önce `go run ./tools/icongen` çalıştır.
 
+## Yeni sürüm yayınlama (otomatik güncelleme)
+
+Program açılışta GitHub'daki en son release'i denetler. Yeni sürüm varsa kullanıcıya sorar, onay verirse indirir, SHA-256 ile doğrular, kurar ve kendini yeniden başlatır.
+
+1. `update.go` içindeki `appVersion` değerini artır (ör. `1.1.0`).
+2. `sh build.sh` çalıştır. `SteamKopru.exe` ile birlikte `SteamKopru.exe.sha256` dosyası da oluşur.
+3. GitHub'da `v1.1.0` etiketiyle bir **Release** oluştur (taslak ya da ön sürüm olmasın) ve **bu iki dosyayı aynı adlarla** ekle. Açıklama kısmına yazdıkların kullanıcıya "yenilikler" olarak gösterilir.
+
+İki dosyadan biri eksikse güncelleme sunulmaz.
+
 Testler:
 
 ```sh
 go test ./...
+SteamKopru.exe -selftest        # Steam üzerinden kendine tünel testi
+SteamKopru.exe -selftest-voice  # rich presence, port tarama, mikrofon kaydı ve ses çıkışı (test sırasında konuş)
 ```
 
 ## Geliştirici

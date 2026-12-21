@@ -10,4 +10,6 @@ CGO_LDFLAGS="-luser32 -lgdi32 -lshell32 -lopengl32 -lole32 -ladvapi32 -lwinmm -l
 go build -trimpath -ldflags "-s -w" -o SteamKopru.exe . 2>build.log || { grep -v "section name" build.log; exit 1; }
 python -I -c "
 import struct;f=open('SteamKopru.exe','r+b');d=f.read(0x400);pe=struct.unpack_from('<I',d,0x3c)[0];f.seek(pe+24+68);f.write(struct.pack('<H',2))"
+# checksum for the in-app updater (upload both files to the GitHub release)
+sha256sum SteamKopru.exe > SteamKopru.exe.sha256
 echo built

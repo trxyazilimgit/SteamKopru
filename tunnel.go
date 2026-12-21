@@ -75,6 +75,16 @@ type ctlMsg struct {
 	Err    string  `json:"err,omitempty"`
 	V      int     `json:"v,omitempty"`
 	Shares []share `json:"shares,omitempty"`
+
+	// rooms (room.go)
+	Name    string       `json:"name,omitempty"`
+	Title   string       `json:"title,omitempty"`
+	Members []roomMember `json:"members,omitempty"`
+	Chat    *chatLine    `json:"chat,omitempty"`
+	History []chatLine   `json:"history,omitempty"`
+	Voice   bool         `json:"voice,omitempty"`
+	Muted   bool         `json:"muted,omitempty"`
+	Kind    string       `json:"kind,omitempty"` // invites (invitenet.go)
 }
 
 func ctlBytes(m ctlMsg) []byte {
@@ -116,6 +126,9 @@ type ctrlConn struct {
 	since      time.Time
 	pending    []ctlMsg // requests waiting for the user's approval
 	counted    bool
+	member     *roomMember // set once it joined the room
+	chatWindow time.Time
+	chatCount  int
 	last       atomic.Int64
 	sent, recv atomic.Int64
 }
@@ -196,6 +209,12 @@ func startCore() error {
 		return fmt.Errorf("Steam baglanti geri cagrisi ayarlanamadi")
 	}
 	initRelay()
+	mu.Lock()
+	err := ensureCtrlListen() // share list, UDP, voice rooms and invites
+	mu.Unlock()
+	if err != nil {
+		return err
+	}
 	ready := make(chan struct{})
 	go pollLoop(ready)
 	<-ready
@@ -243,11 +262,8 @@ func startHost(shares []share) error {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if ctrlListen == 0 {
-		ctrlListen = createListenP2P(0)
-		if ctrlListen == 0 {
-			return fmt.Errorf("Steam P2P dinleme baslatilamadi")
-		}
+	if err := ensureCtrlListen(); err != nil {
+		return err
 	}
 	wantTCP := map[int]bool{}
 	wantUDP := map[int]bool{}
@@ -284,26 +300,52 @@ func startHost(shares []share) error {
 	for _, s := range shares {
 		logf("Paylasiliyor: %s", s.label())
 	}
-	logf("HAZIR. Arkadasin SteamKopru'da \"Arkadasa baglan\" sekmesinde seni (%s) secsin.", myName())
-	logf("Listede cikmazsa su SteamID'yi girsin: %d", mySteamID())
+	serverChanged() // people on my server get the new ports
+	logf("HAZIR. SteamID: %d", mySteamID())
 	return nil
 }
 
-// stopHost closes every shared port and the control socket.
+// must hold mu. The vport 0 control socket serves both the share list / UDP
+// sessions and the voice room, so it stays open while either is on.
+func ensureCtrlListen() error {
+	if ctrlListen == 0 {
+		ctrlListen = createListenP2P(0)
+		if ctrlListen == 0 {
+			return fmt.Errorf("Steam P2P dinleme baslatilamadi")
+		}
+	}
+	return nil
+}
+
+// setSharePresence tells friends what I share ("" = nothing).
+func setSharePresence(title string) {
+	mu.Lock()
+	defer mu.Unlock()
+	if title == "" {
+		setRichPresence(rpShare, "")
+		setRichPresence(rpGame, "")
+		return
+	}
+	setRichPresence(rpShare, "1")
+	setRichPresence(rpGame, title)
+}
+
+// stopHost stops sharing ports; people stay connected to my server.
 func stopHost() {
 	mu.Lock()
 	defer mu.Unlock()
 	for lh := range hostListens {
 		closeHostListen(lh)
 	}
-	if ctrlListen != 0 {
-		closeListen(ctrlListen)
-		ctrlListen = 0
-	}
-	for h := range ctrlConns {
-		closeReqs = append(closeReqs, h)
+	for h, c := range ctrlConns {
+		if c.member == nil { // voice room members stay
+			closeReqs = append(closeReqs, h)
+		}
 	}
 	hostShares = nil
+	serverChanged()
+	setRichPresence(rpShare, "")
+	setRichPresence(rpGame, "")
 	logf("Paylasim durduruldu")
 }
 
@@ -372,6 +414,10 @@ func hostCtlMsg(c *ctrlConn, b []byte) {
 		}
 		return
 	}
+	if b[0] == tagVoice {
+		hostVoice(c, b[1:])
+		return
+	}
 	var m ctlMsg
 	if b[0] != tagCtl || json.Unmarshal(b[1:], &m) != nil {
 		return
@@ -382,6 +428,10 @@ func hostCtlMsg(c *ctrlConn, b []byte) {
 
 // must hold mu. Runs a control request once the remote user is allowed.
 func hostCtlOp(c *ctrlConn, m ctlMsg) {
+	if m.Op == "invite" {
+		hostInvite(c, m)
+		return
+	}
 	switch accessFor(c.remote) {
 	case accDeny:
 		sendMsg(c.h, ctlBytes(ctlMsg{Err: "bağlantı reddedildi"}))
@@ -389,10 +439,15 @@ func hostCtlOp(c *ctrlConn, m ctlMsg) {
 		return
 	case accAsk:
 		c.pending = append(c.pending, m)
+		if m.Op == "join" && len(c.pending) == 1 {
+			sendMsg(c.h, ctlBytes(ctlMsg{Op: "pending"}))
+		}
 		askAccess(c.remote)
 		return
 	}
 	switch m.Op {
+	case "join", "vjoin", "vleave", "chat", "vstate", "leave":
+		hostRoomOp(c, m)
 	case "list":
 		sendMsg(c.h, ctlBytes(ctlMsg{V: 2, Shares: hostShares}))
 		logf("%s paylasilan portlari aldi", friendName(c.remote))
@@ -489,15 +544,7 @@ wait:
 	if m.Err != "" {
 		return nil, fmt.Errorf("arkadaşın bağlantıyı kabul etmedi: %s", m.Err)
 	}
-	var out []share
-	for _, s := range m.Shares {
-		if s.Port > 0 && s.Port <= 65535 {
-			if s.Proto != protoUDP && s.Proto != protoBoth {
-				s.Proto = protoTCP
-			}
-			out = append(out, s)
-		}
-	}
+	out := sanitizeShares(m.Shares)
 	if len(out) == 0 {
 		return nil, fmt.Errorf("arkadaşın şu an hiçbir port paylaşmıyor")
 	}
@@ -546,9 +593,11 @@ func listenLocal(port int, wantTCP, wantUDP bool) (net.Listener, *net.UDPConn, i
 	return nil, nil, 0, lastErr
 }
 
-// startClient opens local port(s) per shared port, each tunnelling to the friend.
-func startClient(target uint64, shares []share) ([]mapping, error) {
+// stopClient closes the local ports opened by startClient; with a host given,
+// also the game connections still running to that host.
+func stopClient(host uint64) {
 	mu.Lock()
+	defer mu.Unlock()
 	for _, ln := range clientLns {
 		ln.Close()
 	}
@@ -559,7 +608,18 @@ func startClient(target uint64, shares []share) ([]mapping, error) {
 		closeReqs = append(closeReqs, h)
 	}
 	clientLns, clientUDP = nil, nil
-	mu.Unlock()
+	if host != 0 {
+		for h, t := range tunnels {
+			if t.outgoing && t.remote == host {
+				closeReqs = append(closeReqs, h)
+			}
+		}
+	}
+}
+
+// startClient opens local port(s) per shared port, each tunnelling to the friend.
+func startClient(target uint64, shares []share) ([]mapping, error) {
+	stopClient(0)
 
 	var maps []mapping
 	var tls []net.Listener
@@ -763,6 +823,14 @@ func closeTunnel(h uint32, reason string) {
 			statusFn(-1, "")
 		}
 	}()
+	if h != 0 && h == room.h {
+		memberGone(reason)
+		return
+	}
+	if req := invites[h]; req != nil {
+		inviteGone(h, req)
+		return
+	}
 	if q := queries[h]; q != nil {
 		delete(queries, h)
 		closeConn(h, false)
@@ -777,6 +845,9 @@ func closeTunnel(h uint32, reason string) {
 		closeConn(h, true) // linger: a final error reply should still arrive
 		if c.counted {
 			peerDown(peerKey{c.remote, false})
+		}
+		if c.member != nil {
+			hostMemberGone(c)
 		}
 		if c.udp != nil {
 			c.udp.Close()
@@ -954,6 +1025,12 @@ func pollLoop(ready chan struct{}) {
 			for h := range udpSessions {
 				closeTunnel(h, "")
 			}
+			if room.h != 0 {
+				closeConn(room.h, false)
+			}
+			for h := range invites {
+				closeConn(h, false)
+			}
 			for lh := range hostListens {
 				closeListen(lh)
 			}
@@ -1014,7 +1091,11 @@ func pollLoop(ready chan struct{}) {
 					closeConn(h, false)
 				}
 			case stateConnected:
-				if q := queries[h]; q != nil {
+				if h == room.h && !room.up {
+					memberConnected()
+				} else if req := invites[h]; req != nil && !req.up {
+					inviteConnected(h, req)
+				} else if q := queries[h]; q != nil {
 					if !q.isUp {
 						q.isUp = true
 						close(q.up)
@@ -1037,6 +1118,12 @@ func pollLoop(ready chan struct{}) {
 				if q := queries[h]; q != nil {
 					pollQuery(h, q) // the list may have arrived just before the close
 				}
+				if h == room.h && room.up {
+					recvMsgs(h, 64, memberMsg) // e.g. "odadan çıkarıldın" sent right before closing
+				}
+				if req := invites[h]; req != nil && req.up {
+					pollInvite(h, req) // the answer may have arrived just before the close
+				}
 				closeTunnel(h, ci.endDebug)
 			}
 		}
@@ -1045,9 +1132,19 @@ func pollLoop(ready chan struct{}) {
 		}
 		closeReqs = nil
 
-		// control / UDP traffic (small and non-blocking, handled under mu)
+		// control / UDP / room traffic (small and non-blocking, handled under mu)
+		if room.h != 0 && room.up {
+			if recvMsgs(room.h, 256, memberMsg) < 0 {
+				closeReqs = append(closeReqs, room.h)
+			}
+		}
 		for h, q := range queries {
 			pollQuery(h, q)
+		}
+		for h, req := range invites {
+			if req.up {
+				pollInvite(h, req)
+			}
 		}
 		for h, c := range ctrlConns {
 			if recvMsgs(h, 256, func(b []byte) { hostCtlMsg(c, b) }) < 0 {
@@ -1058,7 +1155,7 @@ func pollLoop(ready chan struct{}) {
 			if c.udp != nil {
 				idle = udpIdle
 			}
-			if sinceNano(c.last.Load()) > idle {
+			if c.member == nil && sinceNano(c.last.Load()) > idle {
 				closeReqs = append(closeReqs, h)
 			}
 		}
