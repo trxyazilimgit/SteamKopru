@@ -263,8 +263,13 @@ func installUpdate(newPath string) error {
 	if exe, err = filepath.EvalSymlinks(exe); err != nil {
 		return err
 	}
+	// A running exe can be renamed but not overwritten. If an earlier
+	// ".old" is still in use (e.g. another copy of the program runs from
+	// it), step aside to a unique name; afterUpdate cleans them all up.
 	old := exe + ".old"
-	os.Remove(old)
+	if err := os.Remove(old); err != nil && !os.IsNotExist(err) {
+		old = fmt.Sprintf("%s.old-%d", exe, time.Now().UnixNano())
+	}
 	if err := os.Rename(exe, old); err != nil {
 		return fmt.Errorf("eski sürüm kenara alınamadı: %w", err)
 	}
@@ -293,12 +298,19 @@ func afterUpdate() (updated bool) {
 		}
 	}
 	if exe, err := os.Executable(); err == nil {
-		for i := 0; i < 10; i++ {
-			if err := os.Remove(exe + ".old"); err == nil || os.IsNotExist(err) {
-				break
+		olds, _ := filepath.Glob(exe + ".old*")
+		for _, o := range olds {
+			for i := 0; i < 10; i++ {
+				if err := os.Remove(o); err == nil || os.IsNotExist(err) {
+					break
+				}
+				if !updated {
+					break // still in use by another copy: try next start
+				}
+				time.Sleep(300 * time.Millisecond)
 			}
-			time.Sleep(300 * time.Millisecond)
 		}
+		os.Remove(exe + ".new") // a download that was never installed
 	}
 	return updated
 }
