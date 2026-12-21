@@ -145,7 +145,7 @@ func (u *ui) build() {
 
 	u.shareTab = container.NewTabItemWithIcon("Sunucum", theme.StorageIcon(), container.NewPadded(u.share.root))
 	u.connectTab = container.NewTabItemWithIcon("Arkadaşa bağlan", theme.LoginIcon(), container.NewPadded(u.client.root))
-	u.roomTb = container.NewTabItemWithIcon("Sesli sohbet", theme.VolumeUpIcon(), container.NewPadded(u.room.root))
+	u.roomTb = container.NewTabItemWithIcon("Sunucu sohbeti", theme.MailComposeIcon(), container.NewPadded(u.room.root))
 	u.tabs = container.NewAppTabs(u.shareTab, u.connectTab, u.roomTb)
 	u.tabs.OnSelected = func(t *container.TabItem) {
 		switch t {
@@ -304,18 +304,7 @@ func (u *ui) startSteam() {
 func (u *ui) onRoomEvent(ev roomEvent) {
 	switch ev.Kind {
 	case evChat:
-		at := u.room.v.At
-		if ev.Where == chatMine {
-			u.share.chat.add(ev.Line)
-			if at == voiceMine {
-				u.room.chat.add(ev.Line)
-			}
-		} else {
-			u.client.chat.add(ev.Line)
-			if at == voiceThere {
-				u.room.chat.add(ev.Line)
-			}
-		}
+		u.room.addChat(ev.Where, ev.Line)
 		if !u.foreground && !ev.Line.System && ev.Line.From != selfID {
 			notifyFn(ev.Line.Name, ev.Line.Text)
 		}
@@ -343,11 +332,11 @@ func (u *ui) onRoomEvent(ev roomEvent) {
 		u.wantVoice = 0
 		if sess.HostVoice {
 			if err := enterVoice(); err == nil {
-				u.tabs.Select(u.roomTb)
+				u.showServerChat(chatThere)
 				return // enterVoice sends another update
 			}
 		} else {
-			dialog.ShowInformation("Sesli sohbet", sess.HostName+" adlı arkadaşının sunucusuna bağlandın ama sesli sohbet odası açık değil. Açtığında \"Sesli sohbet\" sekmesinden katılabilirsin.", u.w)
+			dialog.ShowInformation("Sesli sohbet", sess.HostName+" adlı arkadaşının sunucusuna bağlandın ama sesli sohbet odası açık değil. Açtığında \"Sunucu sohbeti\" sekmesinden katılabilirsin; yazışmak için şimdi de oraya bakabilirsin.", u.w)
 		}
 	}
 	v := voiceSnapshot()
@@ -359,8 +348,7 @@ func (u *ui) onRoomEvent(ev roomEvent) {
 	case v.At == voiceNowhere && voiceActive():
 		voiceStop(false)
 	}
-	u.room.update(v)
-	u.share.updateVoice()
+	u.room.refresh()
 	u.side.list.Refresh()
 }
 
@@ -377,7 +365,7 @@ func (u *ui) joinVoice(id uint64) {
 			dialog.ShowInformation("Sesli sohbet", err.Error(), u.w)
 			return
 		}
-		u.tabs.Select(u.roomTb)
+		u.showServerChat(chatThere)
 	case sess.State == sessJoining && sess.Host == id:
 		u.wantVoice = id
 	default:
@@ -404,7 +392,7 @@ func (u *ui) openMyVoice() {
 		dialog.ShowError(err, u.w)
 		return
 	}
-	u.tabs.Select(u.roomTb)
+	u.showServerChat(chatMine)
 }
 
 func (u *ui) closeMyVoice() {
@@ -623,4 +611,10 @@ func gap(h float32) fyne.CanvasObject {
 	r := canvas.NewRectangle(color.Transparent)
 	r.SetMinSize(fyne.NewSize(1, h))
 	return r
+}
+
+// showServerChat opens the chat tab on one server's chat.
+func (u *ui) showServerChat(where int) {
+	u.room.show(where)
+	u.tabs.Select(u.roomTb)
 }

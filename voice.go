@@ -26,13 +26,18 @@ const (
 	voiceTick      = 20 * time.Millisecond // GetVoice "once per frame"
 	playBuffers    = 5                     // x 20 ms queued at the device
 	recBuffers     = 6
-	prebufferMs    = 60  // jitter buffer before a speaker starts
-	maxBufferMs    = 400 // drop the oldest audio past this (keeps latency low)
+	prebufferMs    = 80  // jitter buffer before a speaker starts
+	maxBufferMs    = 500 // hard limit (oldest audio dropped)
+	catchUpMs      = 200 // above this, play 2% faster to bring latency down
+	fadeSamples    = 120 // 5 ms ramps at start / when a speaker runs dry (no clicks)
 	speakingWindow = 300 * time.Millisecond
 	gateHangover   = 300 * time.Millisecond // keep sending briefly after speech
 
 	codecSteam = 0
-	codecADPCM = 1
+	codecADPCM = 1 // v1.1.0 (still decoded)
+	codecULaw  = 2 // G.711 mu-law: 8 bits a sample, no state between packets
+
+	micSteamKey = "steam" // voiceConfig.InDev for Steam's own microphone
 )
 
 type pttKey struct {
@@ -55,7 +60,7 @@ var pttKeys = []pttKey{
 
 // voiceConfig is what the settings choose.
 type voiceConfig struct {
-	InDev   string  // "" = Steam microphone
+	InDev   string  // "" = Windows default microphone, micSteamKey = Steam's
 	OutDev  string  // "" = Windows default
 	MicGain float32 // 1 = unchanged
 	OutGain float32
@@ -74,6 +79,7 @@ type voicePkt struct {
 type speaker struct {
 	pcm       []int16
 	started   bool
+	fade      float32 // 0..1, ramps up when a speaker starts
 	lastAudio time.Time
 }
 
@@ -201,7 +207,7 @@ func engineStart(test bool) error {
 		return err
 	}
 	var in *waveIn
-	if cfg.InDev != "" {
+	if cfg.InDev != micSteamKey {
 		if in, err = openWaveIn(deviceID(inputDevices(), cfg.InDev), mixRate, recBuffers, frameSamples); err != nil {
 			out.close()
 			return err
@@ -436,7 +442,7 @@ func steamCaptureLoop(stop chan struct{}, test bool) {
 			draining = false
 		case r == voiceRestricted:
 			vc.Lock()
-			vc.problem = "Steam bu hesapta mikrofon kullanımını kısıtlıyor. Ayarlar > Ses'ten bir Windows mikrofonu seçersen konuşabilirsin."
+			vc.problem = "Steam bu hesapta mikrofon kullanımını kısıtlıyor. Ayarlar > Ses'ten bir Windows mikrofonu seç."
 			vc.Unlock()
 		}
 	}
@@ -447,7 +453,6 @@ func steamCaptureLoop(stop chan struct{}, test bool) {
 func deviceCaptureLoop(stop chan struct{}, in *waveIn, test bool) {
 	defer vc.done.Done()
 	defer in.close()
-	var st adpcmState
 	var lastLoud time.Time
 	var pending []int16
 	for {
@@ -481,10 +486,13 @@ func deviceCaptureLoop(stop chan struct{}, in *waveIn, test bool) {
 			vc.level, vc.gateOpen = lvl, open
 			vc.Unlock()
 			if !open {
-				st = adpcmState{} // next burst starts clean
 				continue
 			}
-			payload := append([]byte{codecADPCM}, adpcmEncode(frame, &st)...)
+			payload := make([]byte, 1+len(frame))
+			payload[0] = codecULaw
+			for i, v := range frame {
+				payload[1+i] = ulawEncode(v)
+			}
 			emit(test, payload, frame)
 		}
 		pending = append([]int16(nil), pending...) // don't pin old buffers
@@ -545,6 +553,11 @@ func decodeInto(p voicePkt, dec []byte) []byte {
 		samples = bytesToPCM(dec[:n])
 	case codecADPCM:
 		samples = adpcmDecode(p.data[1:])
+	case codecULaw:
+		samples = make([]int16, len(p.data)-1)
+		for i, b := range p.data[1:] {
+			samples[i] = ulawDecode(b)
+		}
 	}
 	if len(samples) > 0 {
 		addSpeakerPCM(p.from, samples)
@@ -588,32 +601,52 @@ func appendCapped(buf, add []int16, max int) []int16 {
 	return buf
 }
 
-// mixFrame sums every speaker into frame (silence if nobody talks). A speaker
-// starts playing once prebufferMs is buffered, to ride out network jitter.
+// mixFrame sums every speaker into frame (silence if nobody talks).
+//   - a speaker starts once prebufferMs is buffered (rides out network
+//     jitter) and fades in over a few ms;
+//   - if their audio runs dry mid-frame, the rest fades out instead of
+//     cutting off (a hard cut is the "crackle" you hear);
+//   - if too much is buffered (clock drift, a burst after a hiccup), it is
+//     played 2% faster until latency is back down, instead of skipping.
 func mixFrame(frame []int16, speakers map[uint64]*speaker, volume map[uint64]float32, deaf bool, master float32) {
-	acc := make([]int32, len(frame))
+	acc := make([]float32, len(frame))
 	if !deaf {
-		pre := len(frame) * prebufferMs / 20
+		n := len(frame)
+		pre := mixRate * prebufferMs / 1000
+		lag := mixRate * catchUpMs / 1000
 		for id, s := range speakers {
 			if !s.started {
 				if len(s.pcm) < pre {
 					continue
 				}
-				s.started = true
+				s.started, s.fade = true, 0
 			}
 			v, ok := volume[id]
 			if !ok {
 				v = 1
 			}
 			v *= master
-			k := min(len(s.pcm), len(frame))
-			for i := 0; i < k; i++ {
-				acc[i] += int32(float32(s.pcm[i]) * v)
+			take := n // source samples for this frame
+			if len(s.pcm) > lag {
+				take = n + n/50
 			}
-			s.pcm = s.pcm[k:]
-			if len(s.pcm) == 0 {
-				s.started = false // ran dry: buffer again before resuming
+			if take > len(s.pcm) { // running dry: play what's left, fading out
+				left := len(s.pcm)
+				for i := 0; i < left; i++ {
+					g := s.fade * float32(min(left-i, fadeSamples)) / fadeSamples
+					acc[i] += float32(s.pcm[i]) * v * g
+				}
+				s.pcm = s.pcm[:0]
+				s.started = false
+				continue
 			}
+			for i := 0; i < n; i++ {
+				acc[i] += float32(s.pcm[i*take/n]) * v * s.fade
+				if s.fade < 1 {
+					s.fade = min(1, s.fade+1.0/fadeSamples)
+				}
+			}
+			s.pcm = s.pcm[take:]
 		}
 	}
 	for i, x := range acc {

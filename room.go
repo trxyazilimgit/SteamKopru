@@ -937,3 +937,10 @@ func sendMyVoice(data []byte) {
 		}
 	}
 }
+
+// myServerMembers lists everyone on my server (me first).
+func myServerMembers() []roomMember {
+	mu.Lock()
+	defer mu.Unlock()
+	return serverMembers()
+}

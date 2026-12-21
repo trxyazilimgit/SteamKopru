@@ -109,3 +109,39 @@ func adpcmDecode(b []byte) []int16 {
 	}
 	return out
 }
+
+// ---------- G.711 mu-law ----------
+
+const (
+	ulawBias = 0x84
+	ulawClip = 32635
+)
+
+func ulawEncode(sample int16) byte {
+	v := int(sample)
+	sign := 0
+	if v < 0 {
+		v, sign = -v, 0x80
+	}
+	if v > ulawClip {
+		v = ulawClip
+	}
+	v += ulawBias
+	exp := 7
+	for mask := 0x4000; v&mask == 0 && exp > 0; mask >>= 1 {
+		exp--
+	}
+	mant := (v >> (exp + 3)) & 0x0F
+	return ^byte(sign | exp<<4 | mant)
+}
+
+func ulawDecode(u byte) int16 {
+	u = ^u
+	exp := int(u>>4) & 7
+	v := ((int(u&0x0F) << 3) + ulawBias) << exp
+	v -= ulawBias
+	if u&0x80 != 0 {
+		v = -v
+	}
+	return int16(v)
+}

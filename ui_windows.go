@@ -383,11 +383,20 @@ func (u *ui) updateChecker() func(manual bool) {
 		pd.Show()
 		go func() {
 			defer busy.Store(false)
+			start := time.Now()
 			path, err := downloadUpdate(context.Background(), info, func(done, total int64) {
+				mb := float64(done) / (1 << 20)
+				speed := mb / max(time.Since(start).Seconds(), 0.1)
+				text := fmt.Sprintf("v%s indiriliyor...  %.1f MB  •  %.1f MB/sn", info.Version, mb, speed)
+				v := 0.0
 				if total > 0 {
-					v := float64(done) / float64(total)
-					fyne.Do(func() { bar.SetValue(v) })
+					v = float64(done) / float64(total)
+					text = fmt.Sprintf("v%s indiriliyor...  %.1f / %.1f MB  •  %.1f MB/sn", info.Version, mb, float64(total)/(1<<20), speed)
 				}
+				fyne.Do(func() {
+					bar.SetValue(v)
+					label.SetText(text)
+				})
 			})
 			if err == nil {
 				err = installUpdate(path)

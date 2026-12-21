@@ -36,7 +36,6 @@ type connectUI struct {
 
 	v        sessionView
 	addrSig  string
-	chat     *chatPanel
 	front    fyne.CanvasObject // pick / busy
 	doneView fyne.CanvasObject // connected: details + chat
 }
@@ -94,7 +93,7 @@ func newConnectUI(u *ui) *connectUI {
 		bold("Oyun"),
 		c.addrs,
 		widget.NewSeparator(),
-		bold("Sesli sohbet"),
+		bold("Sohbet ve sesli oda"),
 		container.NewBorder(nil, nil, nil, c.voiceBtn, c.voiceText),
 		widget.NewSeparator(),
 		bold("Sunucudakiler"),
@@ -102,10 +101,7 @@ func newConnectUI(u *ui) *connectUI {
 	)
 	c.done.Hide()
 
-	c.chat = newChatPanel("Sunucu sohbeti", "Sunucudakilere yaz...", func(t string) { sendChat(chatThere, t) })
-	split := container.NewHSplit(container.NewVScroll(c.done), container.NewPadded(c.chat.root))
-	split.Offset = 0.6
-	c.doneView = split
+	c.doneView = container.NewVScroll(c.done)
 	c.doneView.Hide()
 	c.front = container.NewVScroll(container.NewStack(c.pick, c.busy))
 
@@ -209,8 +205,6 @@ func (c *connectUI) update(v sessionView) {
 		c.title.SetText(v.HostName + " adlı arkadaşının sunucusuna bağlısın")
 		c.renderAddrs(v)
 		c.renderVoice(v)
-		c.chat.show(fmt.Sprint(v.Host), v.Chat)
-		c.chat.setEnabled(v.State == sessMember)
 		if v.State == sessLegacy {
 			c.people.empty = "Arkadaşın SteamKöprü'nün eski sürümünü kullanıyor: sunucudakiler ve sesli oda görünmez, sadece oyun bağlantısı çalışır."
 			c.people.set(nil)
@@ -306,23 +300,21 @@ func (c *connectUI) renderAddrs(v sessionView) {
 }
 
 func (c *connectUI) renderVoice(v sessionView) {
-	at := voiceSnapshot().At
-	switch {
-	case v.State == sessLegacy:
-		c.voiceText.SetText("Arkadaşının sürümünde sesli sohbet yok.")
+	if v.State == sessLegacy {
+		c.voiceText.SetText("Arkadaşının sürümünde sohbet ve sesli oda yok.")
 		c.voiceBtn.Hide()
-	case at == voiceThere:
-		c.voiceText.SetText("Sesli sohbet odasındasın.")
-		c.voiceBtn.SetText("Odaya git")
-		c.voiceBtn.OnTapped = func() { c.u.tabs.Select(c.u.roomTb) }
-		c.voiceBtn.Show()
-	case v.HostVoice:
-		c.voiceText.SetText(v.HostName + " sesli sohbet odasını açtı.")
-		c.voiceBtn.SetText("Sesli odaya katıl")
-		c.voiceBtn.OnTapped = func() { c.u.joinVoice(c.v.Host) }
-		c.voiceBtn.Show()
-	default:
-		c.voiceText.SetText("Sesli sohbet odası açık değil. " + v.HostName + " odayı açınca buradan katılabilirsin.")
-		c.voiceBtn.Hide()
+		return
 	}
+	voice := "Sesli oda kapalı."
+	switch {
+	case voiceSnapshot().At == voiceThere:
+		voice = "Sesli odadasın."
+	case v.HostVoice:
+		voice = "Sesli oda açık."
+	}
+	c.voiceText.SetText("Sunucu sohbeti her zaman açık. " + voice)
+	c.voiceBtn.SetText("Sohbete git")
+	c.voiceBtn.SetIcon(theme.MailComposeIcon())
+	c.voiceBtn.OnTapped = func() { c.u.showServerChat(chatThere) }
+	c.voiceBtn.Show()
 }

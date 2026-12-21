@@ -41,12 +41,8 @@ type shareUI struct {
 	nowPorts *widget.Label
 	scanning bool
 
-	voiceText *widget.Label
-	voiceOpen *widget.Button
-	voiceGo   *widget.Button
 	peopleHdr *widget.Label
 	people    *peopleList
-	chat      *chatPanel
 }
 
 func newShareUI(u *ui) *shareUI {
@@ -107,18 +103,6 @@ func newShareUI(u *ui) *shareUI {
 	)
 	s.active.Hide()
 
-	// ---- voice room ----
-	s.voiceText = widget.NewLabel("")
-	s.voiceText.Wrapping = fyne.TextWrapWord
-	s.voiceOpen = widget.NewButtonWithIcon("Sesli odayı aç", theme.VolumeUpIcon(), func() { u.openMyVoice() })
-	s.voiceOpen.Importance = widget.HighImportance
-	s.voiceOpen.Disable()
-	s.voiceGo = widget.NewButtonWithIcon("Odaya git", theme.NavigateNextIcon(), func() { u.tabs.Select(u.roomTb) })
-	voice := container.NewVBox(
-		bold("Sesli sohbet odası"),
-		container.NewBorder(nil, nil, nil, container.NewHBox(s.voiceGo, s.voiceOpen), s.voiceText),
-	)
-
 	// ---- people ----
 	s.peopleHdr = bold("Sunucuna bağlı kişiler")
 	s.people = newPeopleList(u, true, "Henüz kimse bağlanmadı. Arkadaşların seni \"Arkadaşa bağlan\" sekmesinde görür ya da davet ettiğinde tek tıkla gelir.")
@@ -136,49 +120,18 @@ func newShareUI(u *ui) *shareUI {
 	if s.game.Selected == "" {
 		s.game.SetSelected(presets[0].Name)
 	}
-	s.chat = newChatPanel("Sunucu sohbeti", "Sunucuna bağlı herkese yaz...", func(t string) { sendChat(chatMine, t) })
-	s.chat.setEnabled(false)
-	split := container.NewHSplit(container.NewVScroll(container.NewVBox(
+	s.root = container.NewVScroll(container.NewVBox(
 		container.NewStack(s.setup, s.active),
 		widget.NewSeparator(),
-		voice,
-		widget.NewSeparator(),
 		people,
-	)), container.NewPadded(s.chat.root))
-	split.Offset = 0.6
-	s.root = split
+	))
 	s.people.set(nil)
-	s.updateVoice()
 	return s
 }
 
 func (s *shareUI) steamReady() {
 	s.start.Enable()
-	s.voiceOpen.Enable()
-	s.chat.setEnabled(true)
-	s.chat.show("mine", serverChat())
 	s.rescan()
-}
-
-// updateVoice shows my voice room's state.
-func (s *shareUI) updateVoice() {
-	v := voiceSnapshot()
-	switch {
-	case v.MyOpen:
-		n := len(v.Members)
-		s.voiceText.SetText(fmt.Sprintf("Açık  •  odada %d kişi. Sunucuna bağlı olanlar katılabilir.", n))
-		s.voiceOpen.SetText("Odayı kapat")
-		s.voiceOpen.Importance = widget.DangerImportance
-		s.voiceOpen.OnTapped = s.u.closeMyVoice
-		s.voiceGo.Show()
-	default:
-		s.voiceText.SetText("Kapalı. İstersen aç: sunucuna bağlı arkadaşların sesli konuşabilir. Yazılı sohbet (sağda) oda kapalıyken de çalışır.")
-		s.voiceOpen.SetText("Sesli odayı aç")
-		s.voiceOpen.Importance = widget.HighImportance
-		s.voiceOpen.OnTapped = s.u.openMyVoice
-		s.voiceGo.Hide()
-	}
-	s.voiceOpen.Refresh()
 }
 
 func (s *shareUI) onShow() {

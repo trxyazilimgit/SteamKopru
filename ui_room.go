@@ -12,27 +12,27 @@ import (
 	"fyne.io/fyne/v2/widget"
 )
 
-// roomUI is the voice tab: the voice room I'm in (mine, or the one of the
-// server I'm connected to) with people, text chat and mic controls.
+// roomUI is the "Sunucu sohbeti" tab: the always-on text chat of a server
+// (mine, or the friend's I'm connected to), who is there, and the voice
+// chat that can be switched on and off right here.
 type roomUI struct {
-	u    *ui
+	u *ui
+
 	root fyne.CanvasObject
+	sel  int // chatMine / chatThere
 	v    voiceView
+	sess sessionView
 
-	lobby               *fyne.Container
-	myText, thereText   *widget.Label
-	myBtn, thereBtn     *widget.Button
-	rooms               *fyne.Container
-	inside              *fyne.Container
-	title, sub          *widget.Label
-	inviteBtn, leaveBtn *widget.Button
-
-	chat *chatPanel
+	picker              *widget.RadioGroup
+	title, status       *widget.Label
+	voiceBtn, inviteBtn *widget.Button
+	chat                *chatPanel
 
 	members    []roomMember
 	memberList *widget.List
 	speaking   map[uint64]bool
 
+	voiceBar        *fyne.Container
 	micBtn, deafBtn *widget.Button
 	meter           *levelMeter
 	voiceInfo       *widget.Label
@@ -49,33 +49,40 @@ type memberRow struct {
 var (
 	colSpeaking = color.NRGBA{0x3b, 0xa5, 0x5d, 0xff}
 	colIdle     = color.NRGBA{0x80, 0x80, 0x80, 0x60}
+	colInVoice  = color.NRGBA{0x3b, 0xa5, 0x5d, 0x70}
+)
+
+const (
+	pickMine  = "Benim sunucum"
+	pickThere = "Bağlı olduğum sunucu"
 )
 
 func newRoomUI(u *ui) *roomUI {
 	r := &roomUI{u: u, speaking: map[uint64]bool{}}
 
-	// ---- header ----
+	// ---- which server ----
+	r.picker = widget.NewRadioGroup([]string{pickMine, pickThere}, nil)
+	r.picker.Horizontal = true
+	r.picker.Required = true
+	r.picker.Selected = pickMine
+	r.picker.Hide()
+
+	// ---- header: title, state, voice on/off ----
 	r.title = widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	r.title.SizeName = theme.SizeNameSubHeadingText
 	r.title.Truncation = fyne.TextTruncateEllipsis
-	r.sub = widget.NewLabel("")
-	r.sub.Truncation = fyne.TextTruncateEllipsis
-	r.inviteBtn = widget.NewButtonWithIcon("Davet et", theme.MailSendIcon(), func() { u.inviteDialog(inviteVoice) })
-	r.leaveBtn = widget.NewButtonWithIcon("Ayrıl", theme.LogoutIcon(), r.leave)
-	r.leaveBtn.Importance = widget.DangerImportance
-	header := container.NewBorder(nil, nil, nil, container.NewHBox(r.inviteBtn, r.leaveBtn), container.NewVBox(r.title, r.sub))
+	r.status = widget.NewLabel("")
+	r.status.Truncation = fyne.TextTruncateEllipsis
+	r.voiceBtn = widget.NewButtonWithIcon("", theme.VolumeUpIcon(), nil)
+	r.inviteBtn = widget.NewButtonWithIcon("Davet et", theme.MailSendIcon(), func() { u.inviteDialog(inviteGame) })
+	r.inviteBtn.Importance = widget.LowImportance
+	header := container.NewBorder(nil, nil, nil, container.NewHBox(r.inviteBtn, r.voiceBtn),
+		container.NewVBox(r.title, r.status))
 
-	// ---- chat (the server's chat, also usable without voice) ----
-	r.chat = newChatPanel("Sohbet", "Mesaj yaz ve Enter'a bas", func(t string) {
-		where := chatThere
-		if r.v.At == voiceMine {
-			where = chatMine
-		}
-		sendChat(where, t)
-	})
-	chat := r.chat.root
+	// ---- chat ----
+	r.chat = newChatPanel("Sohbet", "Mesaj yaz ve Enter'a bas", func(t string) { sendChat(r.sel, t) })
 
-	// ---- people in the room ----
+	// ---- people ----
 	rows := map[fyne.CanvasObject]*memberRow{}
 	r.memberList = widget.NewList(
 		func() int { return len(r.members) },
@@ -106,23 +113,26 @@ func newRoomUI(u *ui) *roomUI {
 			m.name.SetText(name)
 			sub := ""
 			if x.Host {
-				sub = "Oda sahibi"
+				sub = "Sunucu sahibi  •  "
 			}
-			if x.Muted {
-				if sub != "" {
-					sub += "  •  "
-				}
-				sub += "mikrofonu kapalı"
-			} else if v := voiceVolume(x.ID); x.ID != selfID && v != 1 {
-				if sub != "" {
-					sub += "  •  "
-				}
-				sub += fmt.Sprintf("ses %%%d", int(v*100+0.5))
+			switch {
+			case x.Voice && x.Muted:
+				sub += "seste, mikrofonu kapalı"
+			case x.Voice:
+				sub += "seste"
+			default:
+				sub += "sohbette"
+			}
+			if v := voiceVolume(x.ID); x.ID != selfID && v != 1 {
+				sub += fmt.Sprintf("  •  ses %%%d", int(v*100+0.5))
 			}
 			m.sub.SetText(sub)
 			c := colIdle
-			if r.speaking[x.ID] && !x.Muted {
+			switch {
+			case r.speaking[x.ID] && x.Voice && !x.Muted:
 				c = colSpeaking
+			case x.Voice:
+				c = colInVoice
 			}
 			if m.dot.FillColor != c {
 				m.dot.FillColor = c
@@ -137,15 +147,15 @@ func newRoomUI(u *ui) *roomUI {
 			m.more.Show()
 			id, nm, btn := x.ID, x.Name, m.more
 			m.vol.OnTapped = func() { u.volumeDialog(id, nm) }
-			m.more.OnTapped = func() { u.personMenu(id, nm, r.v.At == voiceMine, btn) }
+			m.more.OnTapped = func() { u.personMenu(id, nm, r.sel == chatMine, btn) }
 		},
 	)
 	r.memberList.OnSelected = func(widget.ListItemID) { r.memberList.UnselectAll() }
-	people := container.NewBorder(bold("Odadakiler"), nil, nil, nil, r.memberList)
-	body := container.NewHSplit(chat, people)
-	body.Offset = 0.64
+	people := container.NewBorder(bold("Sunucudakiler"), nil, nil, nil, r.memberList)
+	body := container.NewHSplit(r.chat.root, people)
+	body.Offset = 0.66
 
-	// ---- voice bar ----
+	// ---- voice bar (only while in voice) ----
 	r.micBtn = widget.NewButtonWithIcon("Mikrofonu kapat", theme.MediaRecordIcon(), func() {
 		r.mutedByDeaf = false
 		voiceSetMuted(!vcMuted())
@@ -160,130 +170,142 @@ func newRoomUI(u *ui) *roomUI {
 	r.voiceWarn.Wrapping = fyne.TextWrapWord
 	r.voiceWarn.Importance = widget.WarningImportance
 	r.voiceWarn.Hide()
-	voiceBar := container.NewVBox(
+	r.voiceBar = container.NewVBox(
 		widget.NewSeparator(),
 		container.NewBorder(nil, nil, container.NewHBox(r.micBtn, r.deafBtn), settings,
 			container.NewBorder(nil, nil, widget.NewLabel("Mikrofon:"), nil, vcenter(r.meter))),
 		r.voiceInfo,
 		r.voiceWarn,
 	)
-	r.inside = container.NewBorder(container.NewVBox(header, widget.NewSeparator()), voiceBar, nil, nil, body)
-	r.inside.Hide()
+	r.voiceBar.Hide()
 
-	// ---- lobby ----
-	r.myText = widget.NewLabel("")
-	r.myText.Wrapping = fyne.TextWrapWord
-	r.myBtn = widget.NewButtonWithIcon("Sesli odamı aç", theme.VolumeUpIcon(), u.openMyVoice)
-	r.myBtn.Importance = widget.HighImportance
-	r.myBtn.Disable()
-	r.thereText = widget.NewLabel("")
-	r.thereText.Wrapping = fyne.TextWrapWord
-	r.thereBtn = widget.NewButtonWithIcon("Katıl", theme.LoginIcon(), nil)
-	r.thereBtn.Importance = widget.HighImportance
-	r.rooms = container.NewVBox()
-	testBtn := widget.NewButtonWithIcon("Mikrofonu ve hoparlörü test et", theme.SettingsIcon(), u.showVoiceSettings)
-	r.lobby = container.NewVBox(
-		bold("Kendi sesli odan"),
-		container.NewBorder(nil, nil, nil, r.myBtn, r.myText),
-		widget.NewSeparator(),
-		bold("Bağlı olduğun sunucu"),
-		container.NewBorder(nil, nil, nil, r.thereBtn, r.thereText),
-		r.rooms,
-		widget.NewSeparator(),
-		container.NewHBox(testBtn),
-	)
-	r.root = container.NewStack(container.NewVScroll(r.lobby), r.inside)
-	r.update(voiceView{})
+	r.root = container.NewBorder(
+		container.NewVBox(r.picker, header, widget.NewSeparator()),
+		r.voiceBar, nil, nil, body)
+	r.chat.setEnabled(false)
 	return r
 }
 
-func (r *roomUI) steamReady() { r.myBtn.Enable() }
+func (r *roomUI) steamReady() { r.refresh() }
 
-// friendsChanged lists friends with an open voice room (for the lobby).
-func (r *roomUI) friendsChanged(all []friend) {
-	r.rooms.Objects = nil
-	if r.u.client.v.State == sessNone {
-		for _, f := range all {
-			if !f.roomOpen {
-				continue
-			}
-			id := f.id
-			b := widget.NewButtonWithIcon("Bağlan ve katıl", theme.LoginIcon(), func() { r.u.joinVoice(id) })
-			text := f.name + " — sesli odası açık"
-			if f.roomCount > 0 {
-				text += fmt.Sprintf(" (%d kişi)", f.roomCount)
-			}
-			l := widget.NewLabel(text)
-			l.Truncation = fyne.TextTruncateEllipsis
-			r.rooms.Add(container.NewBorder(nil, nil, nil, b, l))
-		}
-	}
-	r.rooms.Refresh()
+// friendsChanged is kept for the friend list refresh (nothing to show here).
+func (r *roomUI) friendsChanged([]friend) {}
+
+// show switches to one server's chat.
+func (r *roomUI) show(where int) {
+	r.sel = where
+	r.refresh()
 }
 
-// update redraws from the voice state.
-func (r *roomUI) update(v voiceView) {
-	r.v = v
-	sess := r.u.client.v
-	if v.MyOpen {
-		r.myText.SetText("Sesli odan açık.")
-		r.myBtn.Hide()
-	} else {
-		r.myText.SetText("Kapalı. Açarsan sunucuna bağlı arkadaşların katılabilir.")
-		r.myBtn.Show()
+// refresh redraws everything from the current state.
+func (r *roomUI) refresh() {
+	u := r.u
+	if !u.steamReady {
+		r.title.SetText("Steam'e bağlanılıyor...")
+		return
 	}
-	switch {
-	case sess.State == sessMember && sess.HostVoice:
-		r.thereText.SetText(sess.HostName + " adlı arkadaşının sesli sohbet odası açık.")
-		r.thereBtn.OnTapped = func() { r.u.joinVoice(sess.Host) }
-		r.thereBtn.Show()
-	case sess.State == sessMember:
-		r.thereText.SetText(sess.HostName + " adlı arkadaşının sesli sohbet odası açık değil. Açtığında burada \"Katıl\" çıkar.")
-		r.thereBtn.Hide()
-	case sess.State == sessJoining:
-		r.thereText.SetText(sess.HostName + " adlı arkadaşının sunucusuna bağlanılıyor...")
-		r.thereBtn.Hide()
-	case sess.State == sessLegacy:
-		r.thereText.SetText(sess.HostName + " eski sürüm kullanıyor; sesli sohbet yok.")
-		r.thereBtn.Hide()
-	default:
-		r.thereText.SetText("Bir arkadaşının sesli odasına katılmak için \"Arkadaşa bağlan\" sekmesinden sunucusuna bağlan.")
-		r.thereBtn.Hide()
+	r.v = voiceSnapshot()
+	r.sess = sessionSnapshot()
+	connected := r.sess.State == sessMember
+	if connected {
+		r.picker.Options = []string{pickMine, r.sess.HostName + " sunucusu"}
+		if r.sel == chatThere {
+			r.picker.Selected = r.picker.Options[1]
+		}
+		r.picker.Show()
+	} else {
+		r.sel = chatMine
+		r.picker.Selected = pickMine
+		r.picker.Hide()
+	}
+	if r.sel == chatMine {
+		r.picker.Selected = pickMine
+	}
+	r.picker.Refresh()
+	// the option text changes with the host's name; map it back
+	r.picker.OnChanged = func(s string) {
+		if s == pickMine {
+			r.sel = chatMine
+		} else {
+			r.sel = chatThere
+		}
+		r.refresh()
 	}
 
-	tab := "Sesli sohbet"
-	if v.At == voiceNowhere {
-		r.inside.Hide()
-		r.lobby.Show()
-	} else {
-		tab = "Sesli sohbet (odadasın)"
-		r.chat.show(fmt.Sprint(v.At, v.HostID), v.Chat)
-		r.members = v.Members
-		r.memberList.Refresh()
-		if v.At == voiceMine {
-			r.title.SetText("Senin sesli odan")
-			r.leaveBtn.SetText("Odayı kapat")
-		} else {
-			r.title.SetText(v.HostName + " adlı arkadaşının sesli odası")
-			r.leaveBtn.SetText("Ayrıl")
+	if r.sel == chatMine {
+		r.title.SetText("Benim sunucum")
+		r.inviteBtn.Show()
+		r.members = myServerMembers()
+		r.chat.show("mine", serverChat())
+		switch {
+		case r.v.MyOpen:
+			r.status.SetText("Sesli sohbet açık  •  sohbet her zaman açık")
+			r.voiceBtn.SetText("Sesli sohbeti kapat")
+			r.voiceBtn.SetIcon(theme.VolumeMuteIcon())
+			r.voiceBtn.Importance = widget.DangerImportance
+			r.voiceBtn.OnTapped = u.closeMyVoice
+		default:
+			r.status.SetText("Sesli sohbet kapalı  •  sunucuna bağlı herkes buradan yazışabilir")
+			r.voiceBtn.SetText("Sesli sohbeti aç")
+			r.voiceBtn.SetIcon(theme.VolumeUpIcon())
+			r.voiceBtn.Importance = widget.HighImportance
+			r.voiceBtn.OnTapped = u.openMyVoice
 		}
-		r.sub.SetText(fmt.Sprintf("%d kişi", len(v.Members)))
-		r.lobby.Hide()
-		r.inside.Show()
+		r.voiceBtn.Show()
+	} else {
+		r.title.SetText(r.sess.HostName + " sunucusu")
+		r.inviteBtn.Hide()
+		r.members = nil
+		for _, p := range r.sess.People {
+			r.members = append(r.members, roomMember{ID: p.ID, Name: p.Name, Host: p.Host, Voice: p.Voice, Muted: p.Muted})
+		}
+		r.chat.show(fmt.Sprint("there", r.sess.Host), r.sess.Chat)
+		switch {
+		case r.v.At == voiceThere:
+			r.status.SetText("Sesli sohbetedesin")
+			r.voiceBtn.SetText("Sesten ayrıl")
+			r.voiceBtn.SetIcon(theme.LogoutIcon())
+			r.voiceBtn.Importance = widget.DangerImportance
+			r.voiceBtn.OnTapped = exitVoice
+			r.voiceBtn.Show()
+		case r.sess.HostVoice:
+			r.status.SetText("Sesli sohbet açık")
+			r.voiceBtn.SetText("Sesli sohbete katıl")
+			r.voiceBtn.SetIcon(theme.VolumeUpIcon())
+			r.voiceBtn.Importance = widget.HighImportance
+			r.voiceBtn.OnTapped = func() { u.joinVoice(r.sess.Host) }
+			r.voiceBtn.Show()
+		default:
+			r.status.SetText("Sesli sohbet açık değil  •  " + r.sess.HostName + " açınca buradan katılabilirsin")
+			r.voiceBtn.Hide()
+		}
 	}
-	if r.u.roomTb != nil && r.u.roomTb.Text != tab {
-		r.u.roomTb.Text = tab
-		r.u.tabs.Refresh()
+	r.voiceBtn.Refresh()
+	r.chat.setEnabled(r.sel == chatMine || connected)
+	r.memberList.Refresh()
+
+	inHere := (r.sel == chatMine && r.v.At == voiceMine) || (r.sel == chatThere && r.v.At == voiceThere)
+	if inHere {
+		r.voiceBar.Show()
+	} else {
+		r.voiceBar.Hide()
+	}
+	tab := "Sunucu sohbeti"
+	if r.v.At != voiceNowhere {
+		tab = "Sunucu sohbeti (seste)"
+	}
+	if u.roomTb != nil && u.roomTb.Text != tab {
+		u.roomTb.Text = tab
+		u.tabs.Refresh()
 	}
 	r.updateVoice()
 }
 
-func (r *roomUI) leave() {
-	if r.v.At == voiceMine {
-		r.u.closeMyVoice()
-		return
+// chatLine arrived for one server.
+func (r *roomUI) addChat(where int, l chatLine) {
+	if where == r.sel {
+		r.chat.add(l)
 	}
-	exitVoice()
 }
 
 // toggleDeaf: like Discord, turning the sound off also closes the mic.
@@ -324,8 +346,12 @@ func (r *roomUI) updateVoice() {
 	vc.Lock()
 	ptt, vk, in := vc.ptt, vc.pttVK, vc.cfg.InDev
 	vc.Unlock()
-	mic := "Steam mikrofonu"
-	if in != "" {
+	mic := "Windows varsayılan mikrofonu"
+	switch in {
+	case "":
+	case micSteamKey:
+		mic = "Steam mikrofonu"
+	default:
 		mic = in
 	}
 	switch {
@@ -353,7 +379,7 @@ func pttLabel(vk int) string {
 	return fmt.Sprintf("tuş %d", vk)
 }
 
-// meterValue maps a level in dBFS to 0..1 for a progress bar.
+// meterValue maps a level in dBFS to 0..1 for a level bar.
 func meterValue(db float64) float64 {
 	v := (db + 60) / 60
 	switch {

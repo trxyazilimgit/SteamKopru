@@ -12,13 +12,14 @@ import (
 )
 
 const (
-	micSteam   = "Steam mikrofonu (Steam ayarlarında seçili olan)"
+	micDefault = "Windows varsayılan mikrofonu"
+	micSteam   = "Steam mikrofonu (Steam'in ses ayarlarındaki)"
 	outDefault = "Windows varsayılanı"
 )
 
 func (u *ui) voiceConfigFromPrefs() voiceConfig {
 	c := defaultVoiceConfig()
-	c.InDev = u.prefs.String("voice_in")
+	c.InDev = u.prefs.String("voice_in2") // v1.1.1 defaulted to Steam's mic, which often sent nothing
 	c.OutDev = u.prefs.String("voice_out")
 	c.MicGain = float32(u.prefs.FloatWithFallback("voice_mic_gain", 1))
 	c.OutGain = float32(u.prefs.FloatWithFallback("voice_out_gain", 1))
@@ -51,11 +52,15 @@ func (u *ui) voiceSettings() fyne.CanvasObject {
 	inSel := widget.NewSelect(nil, nil)
 	outSel := widget.NewSelect(nil, nil)
 	fill := func() {
-		ins := append([]string{micSteam}, inputDevices()...)
+		ins := append([]string{micDefault, micSteam}, inputDevices()...)
 		outs := append([]string{outDefault}, outputDevices()...)
 		inSel.Options, outSel.Options = ins, outs
-		in, out := micSteam, outDefault
-		if cfg.InDev != "" {
+		in, out := micDefault, outDefault
+		switch cfg.InDev {
+		case "":
+		case micSteamKey:
+			in = micSteam
+		default:
 			in = cfg.InDev
 		}
 		if cfg.OutDev != "" {
@@ -68,15 +73,18 @@ func (u *ui) voiceSettings() fyne.CanvasObject {
 	fill()
 	gateRow := container.NewVBox()
 	inSel.OnChanged = func(sel string) {
-		if sel == micSteam {
+		switch sel {
+		case micDefault:
 			sel = ""
+		case micSteam:
+			sel = micSteamKey
 		}
 		if sel == cfg.InDev {
 			return
 		}
 		cfg.InDev = sel
-		u.prefs.SetString("voice_in", sel)
-		if sel == "" {
+		u.prefs.SetString("voice_in2", sel)
+		if sel == micSteamKey {
 			gateRow.Hide()
 		} else {
 			gateRow.Show()
@@ -134,10 +142,10 @@ func (u *ui) voiceSettings() fyne.CanvasObject {
 	}
 	gate.OnChangeEnded = func(v float64) { u.prefs.SetFloat("voice_gate", v) }
 	gateRow.Objects = []fyne.CanvasObject{
-		widget.NewLabel("Ses algılama eşiği (bunun altındaki sesler gönderilmez):"),
+		widget.NewLabel("Ses algılama eşiği: bunun altındaki sesler gönderilmez. Sesin kesik kesik gidiyorsa sola, arka plan sesi gidiyorsa sağa çek."),
 		container.NewBorder(nil, nil, widget.NewLabel("Hassas"), container.NewHBox(widget.NewLabel("Az hassas"), gateVal), gate),
 	}
-	if cfg.InDev == "" {
+	if cfg.InDev == micSteamKey {
 		gateRow.Hide()
 	}
 
@@ -251,7 +259,7 @@ func (u *ui) voiceSettings() fyne.CanvasObject {
 	return container.NewVBox(
 		bold("Cihazlar"),
 		form,
-		hint("Steam mikrofonunda kayıt ve gürültü engelleme Steam'dedir; mikrofon seviyesi orada yalnızca göstergeyi etkiler. Başka bir mikrofon seçersen seviye ve eşik doğrudan uygulanır."),
+		hint("Önerilen: Windows mikrofonu (varsayılan ya da listeden biri). Steam mikrofonu bazı hesaplarda hiç ses göndermez; onda mikrofon seviyesi ve eşik uygulanmaz."),
 		gateRow,
 		widget.NewSeparator(),
 		bold("Test"),

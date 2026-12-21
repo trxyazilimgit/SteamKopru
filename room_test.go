@@ -74,32 +74,75 @@ func TestDetectGames(t *testing.T) {
 }
 
 func TestMixFrame(t *testing.T) {
-	frame := make([]int16, 4)
-	a := &speaker{pcm: make([]int16, 12)} // 12 >= prebuffer (3 frames of 4)
-	for i := range a.pcm {
-		a.pcm[i] = 30000
+	const n = frameSamples
+	full := func(k int, v int16) []int16 {
+		p := make([]int16, k)
+		for i := range p {
+			p[i] = v
+		}
+		return p
 	}
-	b := &speaker{pcm: []int16{100, 100}} // not enough buffered yet
+	pre := mixRate * prebufferMs / 1000
+	frame := make([]int16, n)
+	a := &speaker{pcm: full(pre+n, 30000)}
+	b := &speaker{pcm: full(100, 100)} // not enough buffered yet
 	sp := map[uint64]*speaker{1: a, 2: b}
 	mixFrame(frame, sp, map[uint64]float32{}, false, 1)
-	if frame[0] != 30000 || len(a.pcm) != 8 || len(b.pcm) != 2 {
-		t.Fatalf("frame %v, a %d, b %d", frame, len(a.pcm), len(b.pcm))
+	if frame[0] != 0 || frame[n-1] != 30000 || len(a.pcm) != pre || len(b.pcm) != 100 {
+		t.Fatalf("fade-in / prebuffer: first %d last %d, a %d, b %d", frame[0], frame[n-1], len(a.pcm), len(b.pcm))
 	}
-	b.pcm = make([]int16, 12)
-	for i := range b.pcm {
-		b.pcm[i] = 30000
-	}
+	b.pcm = full(pre+n, 30000)
 	mixFrame(frame, sp, map[uint64]float32{}, false, 1)
-	if frame[0] != 32767 { // clipped, not wrapped around
-		t.Errorf("not clamped: %v", frame)
+	if frame[n-1] != 32767 { // clipped, not wrapped around
+		t.Errorf("not clamped: %v", frame[n-1])
 	}
 	mixFrame(frame, sp, map[uint64]float32{1: 0, 2: 0.5}, false, 1)
-	if frame[0] != 15000 {
-		t.Errorf("volume: %v", frame)
+	if frame[n-1] != 15000 {
+		t.Errorf("volume: %v", frame[n-1])
 	}
 	mixFrame(frame, sp, nil, true, 1)
-	if frame[0] != 0 {
-		t.Errorf("deaf should be silent: %v", frame)
+	if frame[n-1] != 0 {
+		t.Errorf("deaf should be silent: %v", frame[n-1])
+	}
+
+	// running dry fades out instead of cutting off
+	c := &speaker{pcm: full(pre+n/2, 20000), started: true, fade: 1}
+	sp = map[uint64]*speaker{3: c}
+	for len(c.pcm) >= n {
+		mixFrame(frame, sp, nil, false, 1)
+	}
+	left := len(c.pcm)
+	mixFrame(frame, sp, nil, false, 1)
+	if c.started || left == 0 || frame[0] != 20000 || frame[left] != 0 {
+		t.Errorf("dry: started %v left %d first %d after %d", c.started, left, frame[0], frame[left])
+	}
+	if frame[left-1] > 1000 {
+		t.Errorf("no fade-out at the end: %d", frame[left-1])
+	}
+
+	// too much buffered: plays faster to catch up
+	d := &speaker{pcm: full(mixRate*catchUpMs/1000+5*n, 1000), started: true, fade: 1}
+	before := len(d.pcm)
+	mixFrame(frame, map[uint64]*speaker{4: d}, nil, false, 1)
+	if before-len(d.pcm) <= n {
+		t.Errorf("no catch-up: consumed %d", before-len(d.pcm))
+	}
+}
+
+func TestULaw(t *testing.T) {
+	for _, v := range []int16{0, 1, -1, 100, -100, 1000, -1000, 8000, -8000, 32767, -32768} {
+		got := ulawDecode(ulawEncode(v))
+		d := int(got) - int(v)
+		if d < 0 {
+			d = -d
+		}
+		lim := int(v) / 16
+		if lim < 0 {
+			lim = -lim
+		}
+		if d > lim+8 && !(v == -32768 && got == -32124) && !(v == 32767 && got == 32124) {
+			t.Errorf("%d -> %d", v, got)
+		}
 	}
 }
 
