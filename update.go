@@ -24,7 +24,7 @@ import (
 // appVersion is the running version. Bump it before every release and tag the
 // GitHub release with the same number (e.g. v1.1.0). build.sh can override it
 // with -ldflags "-X main.appVersion=...".
-var appVersion = "1.1.2"
+var appVersion = "1.1.3"
 
 const (
 	updateRepo      = "trxyazilimgit/SteamKopru"
