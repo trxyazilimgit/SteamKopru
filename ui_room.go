@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"image/color"
-	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -28,11 +27,7 @@ type roomUI struct {
 	title, sub          *widget.Label
 	inviteBtn, leaveBtn *widget.Button
 
-	chatBox    *fyne.Container
-	chatScroll *container.Scroll
-	chatEntry  *widget.Entry
-	lastSeq    int64
-	roomKey    string
+	chat *chatPanel
 
 	members    []roomMember
 	memberList *widget.List
@@ -70,19 +65,15 @@ func newRoomUI(u *ui) *roomUI {
 	r.leaveBtn.Importance = widget.DangerImportance
 	header := container.NewBorder(nil, nil, nil, container.NewHBox(r.inviteBtn, r.leaveBtn), container.NewVBox(r.title, r.sub))
 
-	// ---- chat ----
-	r.chatBox = container.NewVBox()
-	r.chatScroll = container.NewVScroll(r.chatBox)
-	r.chatEntry = widget.NewEntry()
-	r.chatEntry.SetPlaceHolder("Mesaj yaz ve Enter'a bas")
-	send := func() {
-		t := r.chatEntry.Text
-		r.chatEntry.SetText("")
-		sendChat(t)
-	}
-	r.chatEntry.OnSubmitted = func(string) { send() }
-	sendBtn := widget.NewButtonWithIcon("", theme.MailSendIcon(), send)
-	chat := container.NewBorder(bold("Sohbet"), container.NewBorder(nil, nil, nil, sendBtn, r.chatEntry), nil, nil, r.chatScroll)
+	// ---- chat (the server's chat, also usable without voice) ----
+	r.chat = newChatPanel("Sohbet", "Mesaj yaz ve Enter'a bas", func(t string) {
+		where := chatThere
+		if r.v.At == voiceMine {
+			where = chatMine
+		}
+		sendChat(where, t)
+	})
+	chat := r.chat.root
 
 	// ---- people in the room ----
 	rows := map[fyne.CanvasObject]*memberRow{}
@@ -264,18 +255,9 @@ func (r *roomUI) update(v voiceView) {
 	if v.At == voiceNowhere {
 		r.inside.Hide()
 		r.lobby.Show()
-		r.roomKey = ""
 	} else {
 		tab = "Sesli sohbet (odadasın)"
-		key := fmt.Sprint(v.At, v.HostID)
-		if key != r.roomKey { // just entered: show the whole chat
-			r.roomKey = key
-			r.chatBox.Objects = nil
-			r.lastSeq = 0
-		}
-		for _, l := range v.Chat {
-			r.addChat(l)
-		}
+		r.chat.show(fmt.Sprint(v.At, v.HostID), v.Chat)
 		r.members = v.Members
 		r.memberList.Refresh()
 		if v.At == voiceMine {
@@ -294,38 +276,6 @@ func (r *roomUI) update(v voiceView) {
 		r.u.tabs.Refresh()
 	}
 	r.updateVoice()
-}
-
-func (r *roomUI) addChat(l chatLine) {
-	if l.Seq != 0 && l.Seq <= r.lastSeq {
-		return
-	}
-	if l.Seq != 0 {
-		r.lastSeq = l.Seq
-	}
-	ts := time.Unix(l.TS, 0).Format("15:04")
-	var rt *widget.RichText
-	if l.System {
-		rt = widget.NewRichText(&widget.TextSegment{Text: ts + "  " + l.Text,
-			Style: widget.RichTextStyle{ColorName: theme.ColorNamePlaceHolder, TextStyle: fyne.TextStyle{Italic: true}}})
-	} else {
-		nameColor := theme.ColorNamePrimary
-		if l.From == selfID {
-			nameColor = theme.ColorNameSuccess
-		}
-		rt = widget.NewRichText(
-			&widget.TextSegment{Text: l.Name, Style: widget.RichTextStyle{Inline: true, ColorName: nameColor, TextStyle: fyne.TextStyle{Bold: true}}},
-			&widget.TextSegment{Text: "  " + ts, Style: widget.RichTextStyle{Inline: true, ColorName: theme.ColorNamePlaceHolder, SizeName: theme.SizeNameCaptionText}},
-			&widget.TextSegment{Text: l.Text, Style: widget.RichTextStyleParagraph},
-		)
-	}
-	rt.Wrapping = fyne.TextWrapWord
-	r.chatBox.Add(rt)
-	if n := len(r.chatBox.Objects); n > 200 {
-		r.chatBox.Objects = r.chatBox.Objects[n-200:]
-	}
-	r.chatBox.Refresh()
-	r.chatScroll.ScrollToBottom()
 }
 
 func (r *roomUI) leave() {

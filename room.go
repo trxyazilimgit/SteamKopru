@@ -19,13 +19,13 @@ import (
 //
 //   member -> host  {"op":"join","name":...}
 //   host -> member  {"op":"pending"}                    the owner is asked to approve
-//   host -> member  {"op":"welcome",...}                name, shares, voice room, people
+//   host -> member  {"op":"welcome",...}                name, shares, voice room, people, chat so far
 //   host -> all     {"op":"state",...}                  shares / voice room / people changed
 //   member -> host  {"op":"vjoin"} / {"op":"vleave"}    enter / leave the voice room
-//   host -> member  {"op":"vwelcome","history":[...]}   voice room chat so far
 //   host -> member  {"op":"vclosed"}                    voice room closed (still connected)
 //   member -> host  {"op":"vstate","muted":..}
-//   both ways       {"op":"chat",...}                   voice room text chat (host relays)
+//   both ways       {"op":"chat",...}                   server text chat, open to everyone
+//                                                       connected, voice or not (host relays)
 //   member -> host  tagVoice + codec byte + audio
 //   host -> member  tagVoice + speaker SteamID (8 bytes LE) + codec byte + audio
 //
@@ -65,12 +65,19 @@ type chatLine struct {
 type roomEvent struct {
 	Kind   int
 	Line   chatLine
+	Where  int // evChat: chatMine or chatThere
 	Reason string
 }
 
+// which server's chat a line belongs to
+const (
+	chatMine  = iota // my server
+	chatThere        // the server I'm connected to
+)
+
 const (
 	evUpdate      = iota
-	evChat        // a voice room chat line
+	evChat        // a server chat line
 	evClosed      // my connection to a server ended
 	evVoiceClosed // the voice room I was in closed (I stay connected)
 )
@@ -94,7 +101,8 @@ var (
 	room struct {
 		// my server
 		voiceOpen bool
-		chat      []chatLine // the voice room I'm in
+		chat      []chatLine // my server's chat
+		sChat     []chatLine // the chat of the server I'm connected to
 		seq       int64
 
 		// my connection to a server
@@ -180,14 +188,25 @@ func lastLines(l []chatLine, n int) []chatLine {
 }
 
 // must hold mu
-func appendChat(line chatLine) {
+func appendChat(where int, line chatLine) {
 	room.seq++
 	line.Seq = room.seq
-	room.chat = append(room.chat, line)
-	if len(room.chat) > chatKeep {
-		room.chat = room.chat[len(room.chat)-chatKeep:]
+	log := &room.chat
+	if where == chatThere {
+		log = &room.sChat
 	}
-	roomFn(roomEvent{Kind: evChat, Line: line})
+	*log = append(*log, line)
+	if len(*log) > chatKeep {
+		*log = (*log)[len(*log)-chatKeep:]
+	}
+	roomFn(roomEvent{Kind: evChat, Where: where, Line: line})
+}
+
+// serverChat returns my server's chat.
+func serverChat() []chatLine {
+	mu.Lock()
+	defer mu.Unlock()
+	return append([]chatLine(nil), room.chat...)
 }
 
 func systemLine(text string) chatLine {
@@ -284,13 +303,15 @@ type sessionView struct {
 	Maps      []mapping
 	MapErr    string
 	People    []peerInfo // the host first (with my link to it), then the others
+	Chat      []chatLine
 }
 
 func sessionSnapshot() sessionView {
 	mu.Lock()
 	defer mu.Unlock()
 	v := sessionView{State: room.state, Host: room.host, HostName: room.hostName, HostVoice: room.hostVoice,
-		Shares: append([]share(nil), room.shares...), Maps: append([]mapping(nil), room.maps...), MapErr: room.mapErr}
+		Shares: append([]share(nil), room.shares...), Maps: append([]mapping(nil), room.maps...), MapErr: room.mapErr,
+		Chat: append([]chatLine(nil), room.sChat...)}
 	if room.state == sessNone {
 		return v
 	}
@@ -327,7 +348,13 @@ type voiceView struct {
 func voiceSnapshot() voiceView {
 	mu.Lock()
 	defer mu.Unlock()
-	v := voiceView{At: room.voiceAt, MyOpen: room.voiceOpen, Chat: append([]chatLine(nil), room.chat...)}
+	v := voiceView{At: room.voiceAt, MyOpen: room.voiceOpen}
+	switch room.voiceAt {
+	case voiceMine:
+		v.Chat = append([]chatLine(nil), room.chat...)
+	case voiceThere:
+		v.Chat = append([]chatLine(nil), room.sChat...)
+	}
 	switch room.voiceAt {
 	case voiceMine:
 		v.HostID, v.HostName = selfID, myName()
@@ -412,8 +439,7 @@ func openVoiceRoom() error {
 	}
 	room.voiceOpen = true
 	room.voiceAt = voiceMine
-	room.chat = nil
-	appendChat(systemLine("Sesli oda açıldı. Sunucuna bağlı arkadaşların buraya katılabilir."))
+	hostAddChat(systemLine(myName() + " sesli sohbet odasını açtı"))
 	logf("Sesli oda acildi")
 	serverChanged()
 	return nil
@@ -435,8 +461,8 @@ func closeVoiceRoom() {
 	room.voiceOpen = false
 	if room.voiceAt == voiceMine {
 		room.voiceAt = voiceNowhere
-		room.chat = nil
 	}
+	hostAddChat(systemLine(myName() + " sesli sohbet odasını kapattı"))
 	logf("Sesli oda kapatildi")
 	serverChanged()
 	roomFn(roomEvent{Kind: evVoiceClosed, Reason: "Sesli odanı kapattın"})
@@ -444,8 +470,8 @@ func closeVoiceRoom() {
 
 // must hold mu
 func hostAddChat(line chatLine) {
-	hostBroadcast(ctlMsg{Op: "chat", Chat: &line}, true)
-	appendChat(line)
+	hostBroadcast(ctlMsg{Op: "chat", Chat: &line}, false)
+	appendChat(chatMine, line)
 }
 
 // must hold mu; poll thread. Session requests from someone with access.
@@ -471,7 +497,8 @@ func hostRoomOp(c *ctrlConn, m ctlMsg) {
 		c.member = &roomMember{ID: c.remote, Name: name}
 		c.since = time.Now()
 		sendMsg(c.h, ctlBytes(ctlMsg{Op: "welcome", V: protoVersion, Name: myName(), Shares: hostShares,
-			Voice: room.voiceOpen, Members: serverMembers()}))
+			Voice: room.voiceOpen, Members: serverMembers(), History: lastLines(room.chat, 50)}))
+		hostAddChat(systemLine(name + " sunucuya bağlandı"))
 		logf("%s sunucuna baglandi", name)
 		notifyFn("Sunucuna bağlandı", name+" sunucuna bağlandı")
 		serverChanged()
@@ -484,7 +511,6 @@ func hostRoomOp(c *ctrlConn, m ctlMsg) {
 			return
 		}
 		c.member.Voice, c.member.Muted = true, m.Muted
-		sendMsg(c.h, ctlBytes(ctlMsg{Op: "vwelcome", History: lastLines(room.chat, 50)}))
 		hostAddChat(systemLine(c.member.Name + " sesli odaya katıldı"))
 		serverChanged()
 	case "vleave":
@@ -501,7 +527,7 @@ func hostRoomOp(c *ctrlConn, m ctlMsg) {
 		c.member.Muted = m.Muted
 		serverChanged()
 	case "chat":
-		if c.member == nil || !c.member.Voice || m.Chat == nil {
+		if c.member == nil || m.Chat == nil {
 			return
 		}
 		now := time.Now()
@@ -543,6 +569,7 @@ func hostMemberGone(c *ctrlConn) {
 	if wasVoice {
 		hostAddChat(systemLine(name + " sesli odadan ayrıldı"))
 	}
+	hostAddChat(systemLine(name + " sunucudan ayrıldı"))
 	serverChanged()
 }
 
@@ -721,6 +748,13 @@ func memberMsg(b []byte) {
 		room.hostVoice = m.Voice
 		setMembers()
 		setShares(true)
+		room.sChat = nil
+		for _, l := range m.History {
+			l.Text, l.Name = cleanText(l.Text, maxChatLen), cleanText(l.Name, 32)
+			room.seq++
+			l.Seq = room.seq
+			room.sChat = append(room.sChat, l)
+		}
 		logf("%s sunucusuna baglandin", room.hostName)
 		roomFn(roomEvent{Kind: evUpdate})
 	case m.Op == "state" && room.state == sessMember:
@@ -731,24 +765,15 @@ func memberMsg(b []byte) {
 			voiceClosedThere()
 		}
 		roomFn(roomEvent{Kind: evUpdate})
-	case m.Op == "vwelcome" && room.voiceAt == voiceThere:
-		room.chat = nil
-		for _, l := range m.History {
-			l.Text, l.Name = cleanText(l.Text, maxChatLen), cleanText(l.Name, 32)
-			room.seq++
-			l.Seq = room.seq
-			room.chat = append(room.chat, l)
-		}
-		roomFn(roomEvent{Kind: evUpdate})
 	case m.Op == "vclosed":
 		if room.voiceAt == voiceThere {
 			voiceClosedThere()
 		}
-	case m.Op == "chat" && m.Chat != nil && room.voiceAt == voiceThere:
+	case m.Op == "chat" && m.Chat != nil && room.state == sessMember:
 		l := *m.Chat
 		l.Text, l.Name = cleanText(l.Text, maxChatLen), cleanText(l.Name, 32)
 		if l.Text != "" {
-			appendChat(l)
+			appendChat(chatThere, l)
 		}
 	}
 }
@@ -756,7 +781,6 @@ func memberMsg(b []byte) {
 // must hold mu
 func voiceClosedThere() {
 	room.voiceAt = voiceNowhere
-	room.chat = nil
 	roomFn(roomEvent{Kind: evVoiceClosed, Reason: room.hostName + " sesli sohbet odasını kapattı"})
 }
 
@@ -785,8 +809,8 @@ func memberMapShares(gen int, host uint64, shares []share) {
 func resetSession(msg string) {
 	if room.voiceAt == voiceThere {
 		room.voiceAt = voiceNowhere
-		room.chat = nil
 	}
+	room.sChat = nil
 	room.gen++
 	room.state = sessNone
 	room.h, room.host, room.up, room.replied = 0, 0, false, false
@@ -837,7 +861,6 @@ func enterVoice() error {
 		return nil
 	}
 	room.voiceAt = voiceThere
-	room.chat = nil
 	sendMsg(room.h, ctlBytes(ctlMsg{Op: "vjoin", Muted: room.myMuted}))
 	roomFn(roomEvent{Kind: evUpdate})
 	return nil
@@ -849,7 +872,6 @@ func exitVoice() {
 	at := room.voiceAt
 	if at == voiceThere {
 		room.voiceAt = voiceNowhere
-		room.chat = nil
 		if room.up {
 			sendMsg(room.h, ctlBytes(ctlMsg{Op: "vleave"}))
 		}
@@ -861,18 +883,19 @@ func exitVoice() {
 	}
 }
 
-// sendChat posts a message to the voice room I'm in.
-func sendChat(text string) {
+// sendChat posts a message to my server's chat or to the chat of the
+// server I'm connected to. Voice is not needed for either.
+func sendChat(where int, text string) {
 	text = cleanText(text, maxChatLen)
 	if text == "" {
 		return
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	switch room.voiceAt {
-	case voiceMine:
+	switch {
+	case where == chatMine:
 		hostAddChat(chatLine{From: selfID, Name: myName(), Text: text, TS: time.Now().Unix()})
-	case voiceThere:
+	case room.state == sessMember && room.up:
 		sendMsg(room.h, ctlBytes(ctlMsg{Op: "chat", Chat: &chatLine{Text: text}}))
 	}
 }

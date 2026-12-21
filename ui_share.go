@@ -46,6 +46,7 @@ type shareUI struct {
 	voiceGo   *widget.Button
 	peopleHdr *widget.Label
 	people    *peopleList
+	chat      *chatPanel
 }
 
 func newShareUI(u *ui) *shareUI {
@@ -135,13 +136,17 @@ func newShareUI(u *ui) *shareUI {
 	if s.game.Selected == "" {
 		s.game.SetSelected(presets[0].Name)
 	}
-	s.root = container.NewVScroll(container.NewVBox(
+	s.chat = newChatPanel("Sunucu sohbeti", "Sunucuna bağlı herkese yaz...", func(t string) { sendChat(chatMine, t) })
+	s.chat.setEnabled(false)
+	split := container.NewHSplit(container.NewVScroll(container.NewVBox(
 		container.NewStack(s.setup, s.active),
 		widget.NewSeparator(),
 		voice,
 		widget.NewSeparator(),
 		people,
-	))
+	)), container.NewPadded(s.chat.root))
+	split.Offset = 0.6
+	s.root = split
 	s.people.set(nil)
 	s.updateVoice()
 	return s
@@ -150,6 +155,8 @@ func newShareUI(u *ui) *shareUI {
 func (s *shareUI) steamReady() {
 	s.start.Enable()
 	s.voiceOpen.Enable()
+	s.chat.setEnabled(true)
+	s.chat.show("mine", serverChat())
 	s.rescan()
 }
 
@@ -165,7 +172,7 @@ func (s *shareUI) updateVoice() {
 		s.voiceOpen.OnTapped = s.u.closeMyVoice
 		s.voiceGo.Show()
 	default:
-		s.voiceText.SetText("Kapalı. İstersen aç: sunucuna bağlı arkadaşların sesli ve yazılı konuşabilir. Oyun paylaşımından bağımsızdır.")
+		s.voiceText.SetText("Kapalı. İstersen aç: sunucuna bağlı arkadaşların sesli konuşabilir. Yazılı sohbet (sağda) oda kapalıyken de çalışır.")
 		s.voiceOpen.SetText("Sesli odayı aç")
 		s.voiceOpen.Importance = widget.HighImportance
 		s.voiceOpen.OnTapped = s.u.openMyVoice

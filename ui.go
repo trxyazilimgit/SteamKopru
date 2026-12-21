@@ -304,7 +304,18 @@ func (u *ui) startSteam() {
 func (u *ui) onRoomEvent(ev roomEvent) {
 	switch ev.Kind {
 	case evChat:
-		u.room.addChat(ev.Line)
+		at := u.room.v.At
+		if ev.Where == chatMine {
+			u.share.chat.add(ev.Line)
+			if at == voiceMine {
+				u.room.chat.add(ev.Line)
+			}
+		} else {
+			u.client.chat.add(ev.Line)
+			if at == voiceThere {
+				u.room.chat.add(ev.Line)
+			}
+		}
 		if !u.foreground && !ev.Line.System && ev.Line.From != selfID {
 			notifyFn(ev.Line.Name, ev.Line.Text)
 		}

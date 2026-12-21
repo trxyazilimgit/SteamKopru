@@ -34,8 +34,11 @@ type connectUI struct {
 	voiceBtn  *widget.Button
 	people    *peopleList
 
-	v       sessionView
-	addrSig string
+	v        sessionView
+	addrSig  string
+	chat     *chatPanel
+	front    fyne.CanvasObject // pick / busy
+	doneView fyne.CanvasObject // connected: details + chat
 }
 
 func newConnectUI(u *ui) *connectUI {
@@ -99,8 +102,15 @@ func newConnectUI(u *ui) *connectUI {
 	)
 	c.done.Hide()
 
+	c.chat = newChatPanel("Sunucu sohbeti", "Sunucudakilere yaz...", func(t string) { sendChat(chatThere, t) })
+	split := container.NewHSplit(container.NewVScroll(c.done), container.NewPadded(c.chat.root))
+	split.Offset = 0.6
+	c.doneView = split
+	c.doneView.Hide()
+	c.front = container.NewVScroll(container.NewStack(c.pick, c.busy))
+
 	c.friendsChanged(nil)
-	c.root = container.NewVScroll(container.NewStack(c.pick, c.busy, c.done))
+	c.root = container.NewStack(c.front, c.doneView)
 	return c
 }
 
@@ -153,6 +163,13 @@ func (c *connectUI) show(which *fyne.Container) {
 			x.Hide()
 		}
 	}
+	if which == c.done {
+		c.front.Hide()
+		c.doneView.Show()
+	} else {
+		c.doneView.Hide()
+		c.front.Show()
+	}
 }
 
 // connect joins a friend's server.
@@ -192,6 +209,8 @@ func (c *connectUI) update(v sessionView) {
 		c.title.SetText(v.HostName + " adlı arkadaşının sunucusuna bağlısın")
 		c.renderAddrs(v)
 		c.renderVoice(v)
+		c.chat.show(fmt.Sprint(v.Host), v.Chat)
+		c.chat.setEnabled(v.State == sessMember)
 		if v.State == sessLegacy {
 			c.people.empty = "Arkadaşın SteamKöprü'nün eski sürümünü kullanıyor: sunucudakiler ve sesli oda görünmez, sadece oyun bağlantısı çalışır."
 			c.people.set(nil)
